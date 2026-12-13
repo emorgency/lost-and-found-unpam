@@ -18,25 +18,51 @@ export default function ClaimForm() {
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
-    getItemDetail(id).then(setItem).catch((e) => setError(e.message))
-    myReports(profile.id).then((d) => setLostOptions(d.lost)).catch(() => {})
+    setError('')
+    if (!id) return
+    getItemDetail(id)
+      .then(setItem)
+      .catch((e) => setError(e.message || 'Gagal memuat detail barang'))
+    myReports(profile?.id || '')
+      .then((d) => setLostOptions(d.lost || []))
+      .catch(() => {})
     listCategories().catch(() => {})
-  }, [id, profile.id])
+  }, [id, profile?.id])
 
   async function submit(e) {
     e.preventDefault()
+    setError('')
+    setErrors({})
+
     const errs = validateClaim(form)
     const fm = validateEvidenceFile(file)
     if (fm) errs.file = fm
-    setErrors(errs)
-    if (Object.values(errs).some(Boolean)) return
+
+    if (Object.values(errs).some(Boolean)) {
+      setErrors(errs)
+      return
+    }
+
+    // Cek status item sebelum klaim
+    if (!item) {
+      setError('Barang belum dimuat. Silakan coba lagi.')
+      return
+    }
+    if (!['DITEMUKAN', 'MENUNGGU_VERIFIKASI_PEMILIK', 'KLAIM_DIAJUKAN'].includes(item.status)) {
+      setError(`Barang belum dapat diklaim (status: ${item.status}).`)
+      return
+    }
+    if (['SUDAH_DIAMBIL', 'SELESAI'].includes(item.status)) {
+      setError('Barang sudah diambil dan tidak dapat diklaim ulang.')
+      return
+    }
+
     setLoading(true)
-    setError('')
     try {
       const claim = await createClaim(profile.id, id, form, file)
       navigate(`/klaim-detail/${claim.id}`)
     } catch (err) {
-      setError(err.details ? 'Periksa kembali isian.' : err.message)
+      setError(err.details ? 'Periksa kembali isian.' : err.message || 'Gagal mengajukan klaim.')
       if (err.details) setErrors(err.details)
     } finally {
       setLoading(false)
@@ -45,6 +71,23 @@ export default function ClaimForm() {
 
   if (error && !item) return <div className="rounded-lg bg-red-50 p-4 text-sm text-red-700">{error}</div>
   if (!item) return <p className="text-sm text-gray-500">Memuat...</p>
+
+  // Cegah klaim jika status tidak boleh
+  if (!['DITEMUKAN', 'MENUNGGU_VERIFIKASI_PEMILIK', 'KLAIM_DIAJUKAN'].includes(item.status)) {
+    return (
+      <div className="mx-auto max-w-xl">
+        <BackButton to={`/items/${id}`} />
+        <h1 className="mt-3 text-left text-xl font-bold">Ajukan Klaim</h1>
+        <div className="rounded-lg border-red-50 bg-red-50 p-4 mt-4">
+          <p className="text-sm font-semibold text-red-800">Barang belum dapat diklaim</p>
+          <p className="text-sm text-red-700 mt-1">
+            Status barang: <b>{item.status}</b>. Barang belum divalidasi atau belum diterima di meja Lost and Found.
+          </p>
+        </div>
+        <Link to={`/items/${id}`} className="inline-block rounded-lg border px-4 py-2 text-sm mt-4">Kembali</Link>
+      </div>
+    )
+  }
 
   const input = 'inp'
   return (
