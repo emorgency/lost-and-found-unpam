@@ -237,8 +237,13 @@ export async function receiveItem(officerId, foundReportId, { condition, storage
   const { data: r, error } = await supabase.from('found_reports').select('*, items(*)').eq('id', foundReportId).single()
   if (error || !r) throw err('NOT_FOUND', 'Laporan tidak ditemukan')
   if (!storageLocation || !storageLocation.trim()) throw err('VALIDATION', 'Lokasi penyimpanan wajib diisi')
+  // Idempoten: sudah diterima fisik → kembalikan data lama, jangan error
+  if (r.status === 'DITEMUKAN') {
+    const { data: existing } = await supabase.from('found_reports').select('*').eq('id', foundReportId).maybeSingle()
+    return existing
+  }
   // DITEMUKAN = barang fisik sudah diterima di meja LF dan siap dicocokkan
-  // DIVERIFIKASI → DITEMUKAN valid untuk barang temuan (sudah divalidasi, sekarang diterima fisik)
+  // Hanya divalidasi (DIVERIFIKASI) yang boleh terima fisik
   assertItemTransition(r.status, 'DITEMUKAN')
   assertItemTransition(r.items.status, 'DITEMUKAN')
   await supabase.from('found_reports').update({
@@ -394,6 +399,45 @@ export async function myReports(userId) {
     supabase.from('claims').select('*, items(*, categories(name))').eq('claimant_id', userId).order('created_at', { ascending: false }),
   ])
   return { lost: lost.data || [], found: found.data || [], claims: claims.data || [] }
+}
+
+// ---------- Public feed (semua role bisa lihat) ----------
+export async function listAllReports({ limit = 20 } = {}) {
+  // Ambil laporan hilang & temuan terbaru dari SEMUA user (bukan milik sendiri saja)
+  // untuk ditampilkan di beranda publik.
+  const [lost, found] = await Promise.all([
+    supabase
+      .from('lost_reports')
+      .select('*, items(*, categories(name))')
+      .order('created_at', { ascending: false })
+      .limit(limit),
+    supabase
+      .from('found_reports')
+      .select('*, items(*, categories(name))')
+      .order('created_at', { ascending: false })
+      .limit(limit),
+  ])
+  return {
+    lost: lost.data || [],
+    found: found.data || [],
+  }
+}
+
+// ---------- Admin/Officer: hapus laporan ----------
+export async function deleteLostReport(actorId, reportId) {
+  const { data: r, error } = await supabase.from('lost_reports').select('*, items(*)').eq('id', reportId).single()
+  if (error || !r) throw err('NOT_FOUND', 'Laporan tidak ditemukan')
+  await supabase.from('lost_reports').delete().eq('id', reportId)
+  if (r.item_id) await supabase.from('items').delete().eq('id', r.item_id)
+  await writeAudit(actorId, 'LOST_REPORT', reportId, 'DELETE_REPORT', null, { code: r.report_code })
+}
+
+export async function deleteFoundReport(actorId, reportId) {
+  const { data: r, error } = await supabase.from('found_reports').select('*, items(*)').eq('id', reportId).single()
+  if (error || !r) throw err('NOT_FOUND', 'Laporan tidak ditemukan')
+  await supabase.from('found_reports').delete().eq('id', reportId)
+  if (r.item_id) await supabase.from('items').delete().eq('id', r.item_id)
+  await writeAudit(actorId, 'FOUND_REPORT', reportId, 'DELETE_REPORT', null, { code: r.report_code })
 }
 
 export async function listNotifications(userId) {
